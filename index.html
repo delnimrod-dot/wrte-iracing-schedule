@@ -271,6 +271,18 @@ function seasonRounds(series, week) {
   return (series.weeks || []).filter(w => { if (!w.d) return false; const d = new Date(w.d + 'T00:00:00Z'); return d >= from && d <= to; });
 }
 function isThirteenthEntry(w) { return !!(w && Array.isArray(w.days) && w.days.length); }
+// A 13th Week round is over once its week has ended: at the next Tuesday 00:00 GMT
+// (the iRacing week boundary, when the next season's week 1 starts). A day listed
+// after that Monday moves the end to the following 00:00 GMT. Date-based, so it
+// works for every season's 13th Week without manual edits.
+function thirteenthRoundEndsAt(w) {
+  const dates = [w && w.d].concat(((w && w.days) || []).map(d => d && d.date)).filter(Boolean).sort();
+  if (!dates.length) return Infinity;
+  const start = Date.parse(((w && w.d) || dates[0]) + 'T00:00:00Z');
+  const last = Date.parse(dates[dates.length - 1] + 'T00:00:00Z');
+  return Math.max(start + 7 * 86400000, last + 86400000);
+}
+function isThirteenthRoundOver(w, now) { return (now == null ? Date.now() : now) >= thirteenthRoundEndsAt(w); }
 function currentWeek() {
   // Tuesday-based weeks; on leftover Monday (days%7===6) show the upcoming week,
   // except during a 13th Week, which stays current until the new season starts on Tuesday.
@@ -579,7 +591,8 @@ function collectThirteenth(data) {
       for (const series of group.series || []) {
         if (!series || isExcludedSeries(series) || seen.has(series.name)) continue;
         const w = thirteenthEntry(series);
-        if (!w) continue;
+        // Finished 13th Weeks drop out of the overview.
+        if (!w || isThirteenthRoundOver(w)) continue;
         seen.add(series.name);
         out.push({
           series, w, ci, categoryKey: cat.key, categoryLabel: cat.label,
@@ -798,7 +811,29 @@ function mountW13(container, ctx) {
 function renderW13() {
   mountW13(document.getElementById('w13Pane'), { state: app, toggleFavorite, refresh: renderW13, bare: true });
 }
+// The 13th Week tab is shown while a 13th Week is upcoming or running, and hidden
+// once every 13th Week in the schedule is over.
+function thirteenthTabAvailable() { return collectThirteenth(DATA).length > 0; }
+let w13TabShown = null;
+function syncThirteenthTab() {
+  const avail = thirteenthTabAvailable();
+  const btn = document.querySelector('#tabs button[data-tab="week13"]');
+  if (btn) btn.hidden = !avail;
+  const changed = w13TabShown !== null && w13TabShown !== avail;
+  w13TabShown = avail;
+  if (!avail) {
+    // Leaving a finished 13th Week: move the schedule on to the current week.
+    if (localWeek(state.week) === 13 && state.week !== currentWeek()) state.week = currentWeek();
+    const pane = document.getElementById('w13Pane');
+    if ((pane && !pane.hidden) || location.hash === '#13th-week') showTab('schedule');
+    else if (changed) render();
+  } else if (changed) {
+    render();
+  }
+  return avail;
+}
 function showTab(tab) {
+  if (tab === 'week13' && !thirteenthTabAvailable()) tab = 'schedule';
   const w = tab === 'week13';
   document.getElementById('schedulePane').hidden = w;
   document.getElementById('w13Pane').hidden = !w;
@@ -814,7 +849,11 @@ function showTab(tab) {
 }
 document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => showTab(b.dataset.tab));
 render();
+syncThirteenthTab();
 if (location.hash === '#13th-week') showTab('week13');
+// Re-check the boundary while the page stays open (and when it becomes visible again).
+setInterval(syncThirteenthTab, 60000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) syncThirteenthTab(); });
 window.addEventListener('hashchange', () => { if (location.hash === '#13th-week') showTab('week13'); });
 </script>
 </body>
